@@ -312,6 +312,16 @@ def engineer_features(amount, sender_bal_before, sender_bal_after,
     is_balance_wipeout = int(sender_bal_after < WIPEOUT_T)
     sender_balance_ratio = sender_bal_after / (sender_bal_before + 1)
 
+    # Reviewer-requested features (must mirror Step 17b exactly)
+    amount_to_receiver_before = amount / (receiver_bal_before + 1)
+    amount_to_receiver_after = amount / (receiver_bal_after + 1)
+    if hour >= 21 or hour <= 4:
+        period = 'night'
+    elif hour <= 16:
+        period = 'day'
+    else:
+        period = 'evening'
+
     # One-hot columns were bool in training (pd.get_dummies default)
     features = {
         'amount': amount,
@@ -337,6 +347,10 @@ def engineer_features(amount, sender_bal_before, sender_bal_after,
         'is_high_value': is_high_value,
         'is_balance_wipeout': is_balance_wipeout,
         'sender_balance_ratio': sender_balance_ratio,
+        'amount_to_receiver_before': amount_to_receiver_before,
+        'amount_to_receiver_after': amount_to_receiver_after,
+        'time_period_night': period == 'night',
+        'time_period_evening': period == 'evening',
     }
     X = pd.DataFrame([features])
     if XGB_FEATURES:
