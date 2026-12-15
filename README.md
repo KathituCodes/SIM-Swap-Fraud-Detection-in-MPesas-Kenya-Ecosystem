@@ -25,7 +25,7 @@ SIM swap fraud lets criminals take over a victim's phone number, reset their M-P
 | Model | Precision | Recall | F1 | AUC |
 |---|---|---|---|---|
 | **XGBoost** (real-time blocking) | 0.99 | 0.66 | 0.79 | 0.82 |
-| LightGBM | 0.96 | 0.65 | 0.78 | 0.83 |
+| LightGBM | 0.95 | 0.65 | 0.77 | 0.82 |
 | **WoE Scorecard** (audit layer) | 0.40 | 0.67 | 0.50 | 0.83 |
 | Logistic Regression | 0.52 | 0.66 | 0.58 | 0.83 |
 
@@ -151,29 +151,57 @@ The notebook's `%%writefile deploy/app.py` cell was updated with the same change
 
 ### 8. Results: before and after
 
-*To be completed after the notebook is re-run on the full dataset.*
+The notebook was re-run end to end on the full 120,000-row dataset. "Before" values come from the previously deployed `models/app_config.json`. All figures are on the same 24,000-row test set.
 
-| Model | Before: Precision | Before: Recall | Before: F1 | Before: AUC | After: Precision | After: Recall | After: F1 | After: AUC |
-|---|---|---|---|---|---|---|---|---|
-| XGBoost | 0.9914 | 0.6553 | 0.7890 | 0.8209 | | | | |
-| LightGBM | 0.9603 | 0.6538 | 0.7780 | 0.8267 | | | | |
-| Logistic Regression | 0.5219 | 0.6624 | 0.5838 | 0.8343 | | | | |
-| WoE Scorecard | 0.3971 | 0.6681 | 0.4981 | 0.8304 | | | | |
+| Model | Precision (before → after) | Recall | F1 | AUC-ROC | False positives |
+|---|---|---|---|---|---|
+| XGBoost (primary) | 0.9914 → 0.9914 | 0.6553 → 0.6553 | 0.7890 → 0.7890 | 0.8209 → 0.8229 | 4 → 4 |
+| LightGBM | 0.9603 → 0.9519 | 0.6538 → 0.6481 | 0.7780 → 0.7712 | 0.8267 → 0.8241 | 19 → 23 |
+| Logistic Regression | 0.5219 → 0.5213 | 0.6624 → 0.6638 | 0.5838 → 0.5840 | 0.8343 → 0.8332 | 426 → 428 |
+| WoE Scorecard | 0.3971 → 0.3971 | 0.6681 → 0.6681 | 0.4981 → 0.4981 | 0.8304 → 0.8304 | 712 → 712 |
 
-"Before" values are from `models/app_config.json` (24,000-row test set). The WoE scorecard uses its own selected features and is not expected to change.
+XGBoost makes the same decisions as before (460 fraud caught, 4 false positives). The WoE scorecard does not use the new features, so it is unchanged. The small LightGBM change comes from the hyperparameter search picking a different configuration, not from the new features adding signal.
 
-Resampling comparison and feature ablation tables: *to be pasted from Phase 3 Step 3b output.*
+**Resampling comparison** (XGBoost, fixed settings, 5-fold CV on training data only):
 
-**Expectation, stated in advance.** The notebook already shows that one rule (`sender_balance_after < 100`) matches XGBoost on 99.87% of test rows, and that the remaining fraud looks identical to legitimate traffic on the available columns. New features built from the same columns are unlikely to lift recall far above 0.66. A null result is still a valid answer to the reviewer and should be reported as such.
+| Strategy | Precision | Recall | F1 | PR-AUC (± sd) |
+|---|---|---|---|---|
+| Class weighting (`scale_pos_weight=33`) | 0.9932 | 0.6638 | 0.7955 | 0.6929 ± 0.0185 |
+| No handling (reference) | 0.9963 | 0.6624 | 0.7955 | 0.6931 ± 0.0179 |
+| Random undersampling 1:1 | 0.9235 | 0.6645 | 0.7712 | 0.6889 ± 0.0182 |
+| Random undersampling 1:5 | 0.9930 | 0.6617 | 0.7940 | 0.6933 ± 0.0159 |
+| Random oversampling 1:1 | 0.9868 | 0.6638 | 0.7935 | 0.6931 ± 0.0195 |
+| SMOTENC 1:5 | 0.9961 | 0.6556 | 0.7906 | 0.6868 ± 0.0174 |
+
+**Feature ablation** (class weighting, same CV):
+
+| Feature set | F1 | PR-AUC |
+|---|---|---|
+| Original features | 0.7957 | 0.6929 |
+| + receiver ratios | 0.7954 | 0.6933 |
+| + time period | 0.7957 | 0.6926 |
+| All features | 0.7955 | 0.6929 |
+
+**Time period check:** fraud rate is 2.96% by day, 2.92% in the evening and 2.88% at night (95% intervals ±0.14 to ±0.23). The night rate is slightly lower, not higher.
+
+**Conclusions for the reviewer**
+
+1. **Receiver ratios:** added and tested. They add no measurable signal (PR-AUC +0.0004, noise ±0.018). The two ratios rank transactions identically (Spearman 1.0), because receiver balances always update exactly by the amount.
+2. **Time period:** added and tested. The data shows no 9pm to 4am fraud peak, and the feature adds no signal.
+3. **Resampling:** tested five alternatives without leakage. None beats class weighting beyond fold noise, and 1:1 undersampling is clearly worse on precision. Class weighting is kept. Even no imbalance handling scores the same, because most fraud is caught by a single balance-wipeout split.
+4. **Why nothing moved:** the features are built from the same columns the model already uses. The roughly one third of fraud that the models miss looks like legitimate traffic on every available column. Raising recall needs new information, such as SIM swap timestamps and device-change events, not new combinations of existing columns.
+
+The new features stay in the deployed model, so the app and the notebook match. They do not change any XGBoost decision on the test set.
+
+**Run note:** the re-run used scikit-learn 1.6.1, XGBoost 3.4.1, LightGBM 4.7.0 and pandas 2.2.3. LightGBM now uses `n_jobs=1` per fit. With all cores per fit inside a parallel search, the CPU was oversubscribed and tuning stalled for over an hour. This change only affects speed.
 
 ### 9. Redeployment
 
-1. Re-run the notebook top to bottom in Colab (Runtime, Run all).
-2. Download the regenerated `deploy/models/` files and replace the seven files in `models/`.
-3. Fill in section 8 from the outputs.
-4. Commit to the `reviewer-feedback-features` branch, merge the pull request into `main`.
-5. Streamlit Community Cloud redeploys automatically on push to `main`. If it does not, open the app's menu at share.streamlit.io and choose Reboot app.
-6. Check the live app: the fraud and legitimate example buttons should give the same verdicts as the notebook.
+1. Re-run the notebook top to bottom (done).
+2. Replace the seven files in `models/` with the regenerated `deploy/models/` files (done). The app was tested against them: no errors on any page, the fraud example scores 99.7% and the safe example 23.6%.
+3. Merge the `reviewer-feedback-features` pull request into `main`.
+4. Streamlit Community Cloud redeploys automatically on push to `main`. If it does not, open the app's menu at share.streamlit.io and choose Reboot app.
+5. Check the live app: the fraud and legitimate example buttons should give the same verdicts as the notebook.
 
 ---
 
